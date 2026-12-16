@@ -1,0 +1,24 @@
+
+# Backend framework
+fastapi
+uvicorn
+
+# External API communication
+httpx
+
+# Data validation and configuration
+pydantic
+pydantic-settings
+python-dotenv
+
+# Database
+pymongo
+
+# Static code analysis
+ruff
+bandit
+radon
+
+# Automated testing
+pytest
+pytest-asyncio
