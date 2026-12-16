@@ -1,8 +1,18 @@
+import time
 from urllib.parse import quote
 
 import httpx
 
 from app.core.config import settings
+from app.core.exceptions import (
+    GitHubAPIError,
+    GitHubAuthenticationError,
+    GitHubConnectionError,
+    GitHubForbiddenError,
+    GitHubRateLimitError,
+    GitHubTimeoutError,
+    RepositoryNotFoundError,
+)
 from app.models.repository import (
     RepositoryFile,
     RepositoryLanguages,
@@ -26,26 +36,112 @@ class GitHubService:
         if settings.GITHUB_TOKEN:
             self.headers["Authorization"] = f"Bearer {settings.GITHUB_TOKEN}"
 
+    @staticmethod
+    def _get_retry_after(
+        response: httpx.Response,
+    ) -> int | None:
+
+        retry_after = response.headers.get("Retry-After")
+
+        if retry_after and retry_after.isdigit():
+            return int(retry_after)
+
+        remaining = response.headers.get("X-RateLimit-Remaining")
+
+        reset = response.headers.get("X-RateLimit-Reset")
+
+        if remaining == "0" and reset and reset.isdigit():
+            return max(1, int(reset) - int(time.time()))
+
+        return None
+
+    @staticmethod
+    def _handle_response(response: httpx.Response):
+        """Convert HTTP failures into custom exceptions."""
+
+        status = response.status_code
+
+        if 200 <= status < 300:
+            return
+
+        if status == 401:
+            raise GitHubAuthenticationError()
+
+        if status == 404:
+            raise RepositoryNotFoundError()
+
+        if status in (403, 429):
+            remaining = response.headers.get("X-RateLimit-Remaining")
+
+            message = response.text.lower()
+
+            is_rate_limited = (
+                status == 429
+                or remaining == "0"
+                or "Retry-After" in response.headers
+                or "rate limit" in message
+                or "secondary rate" in message
+            )
+
+            if is_rate_limited:
+                raise GitHubRateLimitError(
+                    retry_after=GitHubService._get_retry_after(response)
+                )
+
+            raise GitHubForbiddenError()
+
+        if status == 409:
+            raise GitHubAPIError(
+                "Repository conflict. The repository may be empty.",
+                status_code=409,
+            )
+
+        if status >= 500:
+            raise GitHubAPIError(
+                "GitHub is temporarily unavailable.",
+                status_code=502,
+            )
+
+        raise GitHubAPIError(
+            "Unexpected response from GitHub.",
+            status_code=502,
+        )
+
     async def _get(
         self,
         endpoint: str,
         params: dict | None = None,
     ) -> dict:
-        """Send an asynchronous GET request to GitHub."""
+        """Send a GET request with controlled error handling."""
 
-        async with httpx.AsyncClient(
-            base_url=self.BASE_URL,
-            headers=self.headers,
-            timeout=20.0,
-        ) as client:
-            response = await client.get(
-                endpoint,
-                params=params,
-            )
+        try:
+            async with httpx.AsyncClient(
+                base_url=self.BASE_URL,
+                headers=self.headers,
+                timeout=20.0,
+            ) as client:
+                response = await client.get(
+                    endpoint,
+                    params=params,
+                )
 
-            response.raise_for_status()
+                self._handle_response(response)
 
-            return response.json()
+                try:
+                    data = response.json()
+                except ValueError as exc:
+                    raise GitHubAPIError("GitHub returned invalid JSON.") from exc
+
+                if not isinstance(data, dict):
+                    raise GitHubAPIError("Unexpected GitHub response format.")
+
+                return data
+
+        except httpx.TimeoutException as exc:
+            raise GitHubTimeoutError() from exc
+
+        except httpx.RequestError as exc:
+            raise GitHubConnectionError() from exc
 
     async def get_repository(
         self,

@@ -65,3 +65,11 @@ class RepositoryTree(BaseModel):
     branch: str
     files: list[RepositoryFile]
     truncated: bool
+
+
+class RepositoryAnalysis(BaseModel):
+    """Combined repository information."""
+
+    metadata: RepositoryMetadata
+    languages: RepositoryLanguages
+    tree: RepositoryTree
