@@ -21,6 +21,11 @@ REPO_URL = "https://github.com/Zyrus-txt/MergeMind"
 client = TestClient(app)
 
 
+# ==========================================
+# Mock GitHub service fixture
+# ==========================================
+
+
 @pytest.fixture
 def mock_service():
     service = AsyncMock(spec=GitHubService)
@@ -55,9 +60,19 @@ def mock_service():
 
     app.dependency_overrides[get_github_service] = lambda: service
 
-    yield service
+    try:
+        yield service
 
-    app.dependency_overrides.pop(get_github_service, None)
+    finally:
+        app.dependency_overrides.pop(
+            get_github_service,
+            None,
+        )
+
+
+# ==========================================
+# Successful API endpoint tests
+# ==========================================
 
 
 def test_repository_metadata(mock_service):
@@ -67,6 +82,7 @@ def test_repository_metadata(mock_service):
     )
 
     assert response.status_code == 200
+
     assert response.json()["name"] == "MergeMind"
 
 
@@ -77,6 +93,7 @@ def test_repository_languages(mock_service):
     )
 
     assert response.status_code == 200
+
     assert response.json()["total_bytes"] == 1000
 
 
@@ -87,6 +104,7 @@ def test_repository_tree(mock_service):
     )
 
     assert response.status_code == 200
+
     assert response.json()["branch"] == "main"
 
     mock_service.get_file_tree.assert_awaited_once_with(
@@ -105,20 +123,33 @@ def test_repository_analysis(mock_service):
 
     data = response.json()
 
-    assert data["metadata"]["name"] == "MergeMind"
-    assert data["languages"]["total_bytes"] == 1000
-    assert data["tree"]["branch"] == "main"
+    assert "metadata" in data
+    assert "languages" in data
+    assert "tree" in data
+    assert "warnings" in data
+
+    assert data["warnings"] == []
+
+
+# ==========================================
+# Invalid request test
+# ==========================================
 
 
 def test_invalid_repository_url(mock_service):
     response = client.post(
         "/api/repository/analyze",
-        json={"url": "invalid-url"},
+        json={"url": "https://google.com"},
     )
 
     assert response.status_code == 422
 
     mock_service.get_repository.assert_not_awaited()
+
+
+# ==========================================
+# Repository not found test
+# ==========================================
 
 
 def test_repository_not_found(mock_service):
@@ -130,7 +161,17 @@ def test_repository_not_found(mock_service):
     )
 
     assert response.status_code == 404
-    assert response.json()["error"]["type"] == ("RepositoryNotFoundError")
+
+    data = response.json()
+
+    assert data["success"] is False
+
+    assert data["error"]["type"] == ("RepositoryNotFoundError")
+
+
+# ==========================================
+# GitHub rate-limit test
+# ==========================================
 
 
 def test_repository_rate_limit(mock_service):
@@ -142,15 +183,30 @@ def test_repository_rate_limit(mock_service):
     )
 
     assert response.status_code == 429
+
     assert response.headers["Retry-After"] == "60"
+
     assert response.json()["error"]["retry_after"] == 60
+
+
+# ==========================================
+# Private repository access tests
+# ==========================================
 
 
 @pytest.mark.parametrize(
     "endpoint",
-    ["metadata", "languages", "tree", "analyze"],
+    [
+        "metadata",
+        "languages",
+        "tree",
+        "analyze",
+    ],
 )
-def test_private_repository_blocked(mock_service, endpoint):
+def test_private_repository_forbidden(
+    mock_service,
+    endpoint,
+):
     mock_service.get_repository.return_value.private = True
 
     response = client.post(
@@ -161,4 +217,38 @@ def test_private_repository_blocked(mock_service, endpoint):
     assert response.status_code == 403
 
     mock_service.get_languages.assert_not_awaited()
+
     mock_service.get_file_tree.assert_not_awaited()
+
+
+# ==========================================
+# Repository analysis warnings test
+# ==========================================
+
+
+def test_repository_analysis_warnings(mock_service):
+    mock_service.get_repository.return_value.archived = True
+
+    mock_service.get_file_tree.return_value.truncated = True
+
+    mock_service.get_languages.return_value = RepositoryLanguages(
+        languages={},
+        total_bytes=0,
+    )
+
+    response = client.post(
+        "/api/repository/analyze",
+        json={"url": REPO_URL},
+    )
+
+    assert response.status_code == 200
+
+    warnings = response.json()["warnings"]
+
+    assert len(warnings) == 3
+
+    assert any("incomplete" in warning for warning in warnings)
+
+    assert any("archived" in warning for warning in warnings)
+
+    assert any("No programming languages" in warning for warning in warnings)

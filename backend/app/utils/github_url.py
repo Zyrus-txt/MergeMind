@@ -4,12 +4,12 @@ GITHUB_URL_PATTERN = re.compile(
     r"https://github\.com/"
     r"([a-zA-Z0-9-]{1,39})/"
     r"([a-zA-Z0-9_.-]+)/?",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 
 
 def parse_github_url(url: str) -> tuple[str, str]:
-    """Validate a GitHub URL and return its owner and repository."""
+    """Extract the owner and repository from a GitHub URL."""
 
     url = url.strip()
 

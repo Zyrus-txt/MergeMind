@@ -2,6 +2,7 @@ import time
 from urllib.parse import quote
 
 import httpx
+from pydantic import ValidationError
 
 from app.core.config import settings
 from app.core.exceptions import (
@@ -27,19 +28,20 @@ class GitHubService:
 
     BASE_URL = "https://api.github.com"
 
-    def __init__(self):
+    def __init__(self, use_token: bool = False):
         self.headers = {
             "Accept": "application/vnd.github+json",
             "User-Agent": "MergeMind",
         }
 
-        if settings.GITHUB_TOKEN:
+        if use_token and settings.GITHUB_TOKEN:
             self.headers["Authorization"] = f"Bearer {settings.GITHUB_TOKEN}"
 
     @staticmethod
     def _get_retry_after(
         response: httpx.Response,
     ) -> int | None:
+        """Calculate the recommended retry delay."""
 
         retry_after = response.headers.get("Retry-After")
 
@@ -129,6 +131,7 @@ class GitHubService:
 
                 try:
                     data = response.json()
+
                 except ValueError as exc:
                     raise GitHubAPIError("GitHub returned invalid JSON.") from exc
 
@@ -147,47 +150,63 @@ class GitHubService:
         self,
         url: str,
     ) -> RepositoryMetadata:
+        """Retrieve and validate repository metadata."""
 
         owner, repo = parse_github_url(url)
 
         data = await self._get(f"/repos/{owner}/{repo}")
 
-        return RepositoryMetadata(
-            name=data["name"],
-            full_name=data["full_name"],
-            owner=data["owner"]["login"],
-            description=data.get("description"),
-            url=data["html_url"],
-            stars=data["stargazers_count"],
-            forks=data["forks_count"],
-            open_issues=data["open_issues_count"],
-            language=data.get("language"),
-            default_branch=data["default_branch"],
-            private=data["private"],
-            archived=data["archived"],
-            created_at=data["created_at"],
-            updated_at=data["updated_at"],
-        )
+        try:
+            return RepositoryMetadata(
+                name=data["name"],
+                full_name=data["full_name"],
+                owner=data["owner"]["login"],
+                description=data.get("description"),
+                url=data["html_url"],
+                stars=data["stargazers_count"],
+                forks=data["forks_count"],
+                open_issues=data["open_issues_count"],
+                language=data.get("language"),
+                default_branch=data["default_branch"],
+                private=data["private"],
+                archived=data["archived"],
+                created_at=data["created_at"],
+                updated_at=data["updated_at"],
+            )
+
+        except (KeyError, TypeError, ValidationError) as exc:
+            raise GitHubAPIError(
+                "Invalid repository metadata received from GitHub."
+            ) from exc
 
     async def get_languages(
         self,
         url: str,
     ) -> RepositoryLanguages:
+        """Retrieve and validate programming language data."""
 
         owner, repo = parse_github_url(url)
 
         data = await self._get(f"/repos/{owner}/{repo}/languages")
 
-        return RepositoryLanguages(
-            languages=data,
-            total_bytes=sum(data.values()),
-        )
+        try:
+            if any(type(value) is not int or value < 0 for value in data.values()):
+                raise ValueError("Invalid language byte count.")
+
+            return RepositoryLanguages(
+                languages=data,
+                total_bytes=sum(data.values()),
+            )
+
+        except (TypeError, ValueError) as exc:
+            raise GitHubAPIError("Invalid language data received from GitHub.") from exc
 
     async def get_file_tree(
         self,
         url: str,
         branch: str,
     ) -> RepositoryTree:
+        """Retrieve and validate the repository file tree."""
 
         owner, repo = parse_github_url(url)
 
@@ -198,18 +217,29 @@ class GitHubService:
             params={"recursive": "1"},
         )
 
-        files = [
-            RepositoryFile(
-                path=item["path"],
-                type=item["type"],
-                size=item.get("size"),
-                sha=item["sha"],
-            )
-            for item in data["tree"]
-        ]
+        try:
+            files = [
+                RepositoryFile(
+                    path=item["path"],
+                    type=item["type"],
+                    size=item.get("size"),
+                    sha=item["sha"],
+                )
+                for item in data["tree"]
+            ]
 
-        return RepositoryTree(
-            branch=branch,
-            files=files,
-            truncated=data.get("truncated", False),
-        )
+            return RepositoryTree(
+                branch=branch,
+                files=files,
+                truncated=data.get("truncated", False),
+            )
+
+        except (
+            KeyError,
+            TypeError,
+            AttributeError,
+            ValidationError,
+        ) as exc:
+            raise GitHubAPIError(
+                "Invalid repository tree received from GitHub."
+            ) from exc

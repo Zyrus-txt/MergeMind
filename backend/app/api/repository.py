@@ -20,8 +20,9 @@ router = APIRouter(
 
 
 def get_github_service() -> GitHubService:
-    """Provide the GitHub service as a dependency."""
-    return GitHubService()
+    """Provide an unauthenticated public GitHub service."""
+
+    return GitHubService(use_token=False)
 
 
 GitHubDependency = Annotated[
@@ -34,7 +35,7 @@ async def get_public_metadata(
     url: str,
     service: GitHubService,
 ) -> RepositoryMetadata:
-    """Restrict this API to public repositories."""
+    """Retrieve metadata and restrict access to public repositories."""
 
     metadata = await service.get_repository(url)
 
@@ -52,6 +53,8 @@ async def repository_metadata(
     request: RepositoryRequest,
     service: GitHubDependency,
 ):
+    """Retrieve repository metadata."""
+
     return await get_public_metadata(
         request.url,
         service,
@@ -66,6 +69,8 @@ async def repository_languages(
     request: RepositoryRequest,
     service: GitHubDependency,
 ):
+    """Retrieve programming language distribution."""
+
     await get_public_metadata(
         request.url,
         service,
@@ -82,6 +87,8 @@ async def repository_tree(
     request: RepositoryRequest,
     service: GitHubDependency,
 ):
+    """Retrieve the repository file tree."""
+
     metadata = await get_public_metadata(
         request.url,
         service,
@@ -101,6 +108,8 @@ async def analyze_repository(
     request: RepositoryRequest,
     service: GitHubDependency,
 ):
+    """Retrieve combined repository information."""
+
     metadata = await get_public_metadata(
         request.url,
         service,
@@ -114,8 +123,23 @@ async def analyze_repository(
         ),
     )
 
+    warnings = []
+
+    if tree.truncated:
+        warnings.append(
+            "The repository file tree is incomplete. "
+            "Some files may be missing from the analysis."
+        )
+
+    if metadata.archived:
+        warnings.append("This repository is archived and may no longer be maintained.")
+
+    if not languages.languages:
+        warnings.append("No programming languages were detected.")
+
     return RepositoryAnalysis(
         metadata=metadata,
         languages=languages,
         tree=tree,
+        warnings=warnings,
     )
